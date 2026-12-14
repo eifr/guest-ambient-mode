@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+*.log
+fallback_media/*
+!fallback_media/README.md
+tv-dreamservice/.gradle/
+tv-dreamservice/build/
+tv-dreamservice/app/build/
+tv-dreamservice/local.properties
+*.iml
+.idea/
+.DS_Store

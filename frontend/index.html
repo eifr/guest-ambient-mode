@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07090c">
+  <title>Share photos with the TV</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/guest.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="top">
+      <span class="wordmark">Guest Ambient</span>
+      <span class="live" id="headerState" hidden>
+        <span class="dot"></span>
+        <span id="headerStateText">On TV</span>
+      </span>
+    </header>
+
+    <section class="hero">
+      <h1>Share your favorite photos to the TV while you're hanging out.</h1>
+      <p class="lede">Everything vanishes the moment you leave.</p>
+    </section>
+
+    <section class="panel" aria-live="polite">
+      <div id="view-idle">
+        <label class="field" for="nameInput">
+          <span class="field-label">Your name on screen <em>optional</em></span>
+          <input id="nameInput" type="text" maxlength="32" placeholder="Alex"
+                 autocomplete="given-name" autocapitalize="words" spellcheck="false">
+        </label>
+        <button class="btn btn-primary" id="startBtn" type="button">Choose photos from Google Photos</button>
+        <ol class="steps">
+          <li><span class="num">1</span><span>Pick the photos you want in Google Photos.</span></li>
+          <li><span class="num">2</span><span>They show up on the living room TV on their own.</span></li>
+          <li><span class="num">3</span><span>Leave the Wi-Fi, or tap stop. They're gone.</span></li>
+        </ol>
+      </div>
+
+      <div id="view-picker" hidden>
+        <p class="status"><span class="dot"></span><span id="pickerStatus">Waiting for you to pick photos</span></p>
+        <p class="hint" id="pickerHint">Google Photos opens on its own page. Pick your photos and tap Done, then come back here.</p>
+        <button class="btn btn-primary" id="openPickerBtn" type="button">Open Google Photos picker</button>
+        <button class="btn btn-ghost" id="restartPickerBtn" type="button">Start over</button>
+      </div>
+
+      <div id="view-sharing" hidden>
+        <p class="status status-live"><span class="dot"></span><span id="sharingStatus">Sharing to the TV</span></p>
+        <p class="hint" id="sharingOwner">Shared by Guest</p>
+        <ul class="photo-list" id="photoList"></ul>
+        <button class="btn btn-secondary" id="addMoreBtn" type="button">Add or change photos</button>
+        <button class="btn btn-quiet" id="leaveBtn" type="button">Stop sharing and leave now</button>
+      </div>
+
+      <div id="view-empty" hidden>
+        <p class="status"><span class="dot"></span><span>No photos were selected.</span></p>
+        <button class="btn btn-primary" id="retryBtn" type="button">Pick photos again</button>
+        <button class="btn btn-quiet" id="leaveBtn2" type="button">Stop sharing and leave now</button>
+      </div>
+
+      <p class="error" id="errorText" role="alert" hidden></p>
+    </section>
+
+    <footer class="foot">
+      <p>Photos stream through the Pi's memory and are never saved to disk.</p>
+      <p>Leaving the Wi-Fi clears everything within a few minutes.</p>
+    </footer>
+  </main>
+  <script src="/static/js/guest.js" defer></script>
+</body>
+</html>

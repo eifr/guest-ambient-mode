@@ -1,0 +1,45 @@
+# Guest Ambient Mode — Raspberry Pi 3B compose file
+#
+# The base image (python:3.12-slim-bookworm) is multi-arch, so a plain
+# `docker compose up -d --build` on the Pi builds natively for whichever OS
+# you run: 32-bit Raspberry Pi OS -> linux/arm/v7, 64-bit -> linux/arm64.
+# To cross-build a multi-arch image from an x86 machine, use buildx:
+#   docker buildx build --platform linux/arm/v7,linux/arm64 -t guest-ambient:multi .
+#
+# network_mode: host is REQUIRED:
+#   - the guest portal must see real LAN client IPs (no bridge NAT)
+#   - `ip neigh` inside the container must read the host's neighbour table
+#
+# Memory: the app caps its RAM image cache (MEDIA_CACHE_MAX_BYTES, default
+# 24 MB) and streams images through RAM; mem_limit keeps the whole container
+# comfortably under the 250 MB budget on a 1 GB Pi 3B.
+
+services:
+  guest-ambient:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: guest-ambient-mode:local
+    container_name: guest-ambient
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8000"
+      FRONTEND_DIR: /app/frontend
+      FALLBACK_MEDIA_DIR: /data/fallback_media
+    volumes:
+      # Curated fallback slideshow images (read-only). Guest photos never touch disk.
+      - ./fallback_media:/data/fallback_media:ro
+    # ICMP presence probes (ping) need raw sockets; ARP reads need no extra caps.
+    cap_add:
+      - NET_RAW
+    mem_limit: 256m
+    memswap_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"

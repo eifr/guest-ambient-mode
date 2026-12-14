@@ -1,0 +1,46 @@
+# Optional HTTPS reverse proxy in front of Guest Ambient Mode.
+#
+# WHY: Google OAuth Web clients require an HTTPS redirect URI and reject raw
+# IP hosts (localhost is exempt). See README "HTTPS for OAuth".
+#
+# Scenario: you own a real domain, e.g. photos.example.com. Its DNS A record
+# does NOT need to be public — use DNS-01 validation to issue the certificate,
+# and map the name to the Pi's LAN IP in dnsmasq for phones on the LAN.
+#
+#   1) Issue a cert with certbot (DNS-01), e.g. with the Cloudflare plugin:
+#        sudo certbot certonly --dns-cloudflare \
+#          --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini \
+#          -d photos.example.com
+#   2) Add to dnsmasq:   address=/photos.example.com/192.168.1.50
+#   3) Install Caddy and use this Caddyfile (default ports 80/443):
+#        sudo cp Caddyfile.example /etc/caddy/Caddyfile
+#        sudo systemctl reload caddy
+#   4) Set PUBLIC_BASE_URL=https://photos.example.com in .env
+#      and add https://photos.example.com/auth/callback to Google Cloud Console.
+#
+# Caddy is small (~40 MB RSS) but adds to the Pi 3B's memory budget; the app
+# itself stays capped at 250 MB.
+
+photos.example.com {
+	tls /etc/letsencrypt/live/photos.example.com/fullchain.pem /etc/letsencrypt/live/photos.example.com/privkey.pem
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8000 {
+		# SSE must not be buffered or time-compressed.
+		flush_interval -1
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}
+
+# ---------------------------------------------------------------------------
+# Alternative for pure-LAN TLS with Caddy's internal CA (self-signed):
+#   photos.home.arpa {
+#       tls internal
+#       reverse_proxy 127.0.0.1:8000
+#   }
+# This encrypts LAN traffic, but guest phones will show a certificate warning
+# and Google OAuth will still reject the redirect URI. Use it only for the
+# WebDAV / /tv endpoints or together with a public HTTPS tunnel for OAuth.
+# ---------------------------------------------------------------------------

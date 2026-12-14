@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <title>Guest Ambient</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/tv.css">
+</head>
+<body>
+  <main class="viewport">
+    <div class="stage" id="stage">
+      <img class="layer" id="layerA" alt="">
+      <img class="layer" id="layerB" alt="">
+      <div class="scrim"></div>
+
+      <div class="clock" id="clock">--:--</div>
+
+      <div class="attribution" id="attribution" hidden>
+        <span class="dot"></span>
+        <span id="attributionText"></span>
+      </div>
+
+      <div class="idle-corner" id="idleCorner" hidden>
+        <div class="idle-copy">
+          <p class="idle-title">Share your photos</p>
+          <p class="idle-sub">Scan with your phone camera</p>
+        </div>
+        <div class="qr-card"><img id="qrSmall" src="/qr?format=svg" alt="QR code to share photos"></div>
+      </div>
+
+      <div class="idle-hero" id="idleHero" hidden>
+        <div class="qr-card qr-hero"><img src="/qr?format=svg" alt="QR code to share photos"></div>
+        <h1>Share your photos with the TV</h1>
+        <p>Scan with your phone camera to pick photos from Google Photos.</p>
+        <p class="idle-url" id="idleUrl"></p>
+      </div>
+    </div>
+  </main>
+  <script src="/static/js/tv.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+[Unit]
+Description=Guest Ambient Mode (guest photo sharing portal, WebDAV and TV slideshow)
+Documentation=file:///opt/guest-ambient/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=guest-ambient
+Group=guest-ambient
+WorkingDirectory=/opt/guest-ambient
+EnvironmentFile=/etc/guest-ambient/guest-ambient.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONPATH=/opt/guest-ambient/backend
+Environment=FRONTEND_DIR=/opt/guest-ambient/frontend
+Environment=FALLBACK_MEDIA_DIR=/opt/guest-ambient/fallback_media
+ExecStart=/opt/guest-ambient/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --no-access-log
+Restart=on-failure
+RestartSec=3
+
+# Keep the service inside the Pi 3B memory budget.
+MemoryHigh=200M
+MemoryMax=250M
+
+# Raw sockets only for ICMP presence probes (ip neigh needs no capability).
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=true
+
+# Hardening: the app writes nothing to disk; guest data lives in RAM only.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
