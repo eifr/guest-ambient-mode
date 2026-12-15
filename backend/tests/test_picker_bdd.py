@@ -17,7 +17,7 @@ def _finish_flow(ctx):
     async def go():
         data = await onboard_guest(ctx["client"], "Alex")
         cb = await ctx["client"].get(
-            "/auth/callback", params={"code": "auth-code", "state": data["token"]}
+            "/auth/callback", params={"code": "auth-code", "state": data["token"]}, follow_redirects=True
         )
         assert cb.status_code == 200, cb.text
         sid = max(ctx["fake"].sessions, key=lambda k: int(k.split("-")[1]))
@@ -60,7 +60,7 @@ def given_throttled_pending(ctx):
 
     async def go():
         data = await onboard_guest(client, "Alex")
-        resp = await client.get("/auth/callback", params={"code": "c", "state": data["token"]})
+        resp = await client.get("/auth/callback", params={"code": "c", "state": data["token"]}, follow_redirects=True)
         assert resp.status_code == 200
     ctx["run"](go())
     ctx["client2"] = client

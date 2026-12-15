@@ -303,6 +303,7 @@ def settings(tmp_path) -> Settings:
         google_client_id="test-client-id",
         google_client_secret="test-client-secret",
         public_base_url="https://guest.example.test:8443",
+        guest_portal_url="https://testserver.local",
         presence_poll_interval=30.0,
         disconnect_grace_seconds=180.0,
         fallback_media_dir=str(tmp_path / "fallback_media"),
@@ -357,7 +358,9 @@ async def start_sharing(
     """Runs onboard -> OAuth callback -> picker ready -> poll, returns (state, session_id)."""
     state = await onboard_guest(client, display_name)
     token = state["token"]
-    callback = await client.get("/auth/callback", params={"code": "auth-code", "state": token})
+    callback = await client.get(
+        "/auth/callback", params={"code": "auth-code", "state": token}, follow_redirects=True
+    )
     assert callback.status_code == 200, callback.text
     sid = max(fake.sessions, key=lambda k: int(k.split("-")[1]))
     fake.set_media_items_set(sid, True)

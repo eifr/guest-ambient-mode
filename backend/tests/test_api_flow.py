@@ -83,9 +83,10 @@ class TestPickerFlow:
         assert location.params["scope"] == "https://www.googleapis.com/auth/photospicker.mediaitems.readonly"
         assert location.params["access_type"] == "offline"
 
-        callback = await api.get("/auth/callback", params={"code": "code-123", "state": state["token"]})
+        callback = await api.get(
+            "/auth/callback", params={"code": "code-123", "state": state["token"]}, follow_redirects=True
+        )
         assert callback.status_code == 200
-        assert "https://photos.google.com/picker/sess-1" in callback.text
         assert api.cookies.get("gam_session") == state["token"]
         sid = "sess-1"
         assert sid in fake_google.sessions
@@ -97,7 +98,7 @@ class TestPickerFlow:
 
     async def test_polling_until_media_items_set_marks_guest_sharing(self, api, fake_google, service):
         state = await onboard_guest(api, "Alex")
-        await api.get("/auth/callback", params={"code": "c", "state": state["token"]})
+        await api.get("/auth/callback", params={"code": "c", "state": state["token"]}, follow_redirects=True)
         sid = "sess-1"
 
         before = (await api.get("/api/session")).json()
@@ -122,7 +123,7 @@ class TestPickerFlow:
     async def test_empty_picker_selection_reports_empty_not_sharing(self, api, fake_google):
         fake_google.default_photos.clear()
         state = await onboard_guest(api, "Alex")
-        await api.get("/auth/callback", params={"code": "c", "state": state["token"]})
+        await api.get("/auth/callback", params={"code": "c", "state": state["token"]}, follow_redirects=True)
         fake_google.set_media_items_set("sess-1", True)
 
         after = (await api.get("/api/session")).json()
@@ -150,7 +151,7 @@ class TestPickerFlow:
         transport = httpx.ASGITransport(app=app, client=(guest_ip, 5555))
         async with httpx.AsyncClient(transport=transport, base_url="https://testserver.local") as client:
             state = await onboard_guest(client, "Alex")
-            await client.get("/auth/callback", params={"code": "c", "state": state["token"]})
+            await client.get("/auth/callback", params={"code": "c", "state": state["token"]}, follow_redirects=True)
             sid = "sess-1"
             await client.get("/api/session")
             first = fake_google.sessions[sid].polls
@@ -164,7 +165,7 @@ class TestPickerFlow:
 
     async def test_restarting_picker_creates_a_new_session(self, api, fake_google):
         state = await onboard_guest(api, "Alex")
-        await api.get("/auth/callback", params={"code": "c", "state": state["token"]})
+        await api.get("/auth/callback", params={"code": "c", "state": state["token"]}, follow_redirects=True)
         await api.get("/api/session")
 
         resp = await api.post("/api/session/picker")
@@ -472,3 +473,82 @@ class TestTvFeedAndPurge:
         assert all(m.base_url == "" for m in session.media)
         assert all(base not in repr(service.cache._entries) for base in base_urls)
         assert service.presence.disconnected_since() == {}
+
+
+class TestSplitOriginTunnel:
+    """Funnel/tunnel deployment: OAuth callback on the HTTPS tunnel host,
+    guest portal + TV on the Pi's LAN origin so ARP presence sees real IPs."""
+
+    async def test_callback_hands_off_to_lan_portal_with_one_time_code(self, settings, google_http, fake_google, prober, clock):
+        import dataclasses
+        import app.main as main_mod
+
+        s = dataclasses.replace(
+            settings,
+            public_base_url="https://tunnel.example.test",
+            guest_portal_url="http://192.168.1.50:8000",
+        )
+        svc = GuestAmbientService(s, prober=prober, clock=clock, http=google_http)
+        app = create_app(s, svc)
+        transport = httpx.ASGITransport(app=app, client=("192.168.1.50", 7000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://192.168.1.50:8000") as lan:
+            state = await onboard_guest(lan, "Alex")
+            assert httpx.URL(state["auth_url"]).params["redirect_uri"] == "https://tunnel.example.test/auth/callback"
+
+            # Google redirects to the tunnel host; we hand off to the LAN portal.
+            callback = await lan.get(
+                "https://tunnel.example.test/auth/callback",
+                params={"code": "auth-code", "state": state["token"]},
+                follow_redirects=False,
+            )
+            assert callback.status_code == 302
+            location = callback.headers["location"]
+            assert location.startswith("http://192.168.1.50:8000/auth/return?code=")
+            assert state["token"] not in location
+
+            # Public tunnel host serves only the OAuth callback / health probe.
+            for method, path in [
+                ("GET", "/"), ("GET", "/tv"), ("GET", "/api/tv/bootstrap"),
+                ("GET", "/api/events"), ("GET", "/api/session"),
+                ("PROPFIND", "/webdav/"), ("GET", "/api/media/x/y"),
+            ]:
+                blocked = await lan.request(method, f"https://tunnel.example.test{path}")
+                assert blocked.status_code == 404, (path, blocked.status_code)
+            assert (await lan.get("https://tunnel.example.test/healthz")).status_code == 200
+            assert (await lan.get("https://tunnel.example.test/auth/callback")).status_code == 400
+
+            # LAN origin stays fully functional.
+            assert (await lan.get("/")).status_code == 200
+            assert (await lan.get("/tv")).status_code == 200
+            assert (await lan.request("PROPFIND", "/webdav/", headers={"Depth": "1"})).status_code == 207
+
+            # One-time code sets the LAN cookie and redirects to the portal.
+            returned = await lan.get(location, follow_redirects=False)
+            assert returned.status_code == 302 and returned.headers["location"] == "/"
+            assert lan.cookies.get("gam_session") == state["token"]
+            assert (await lan.get(location, follow_redirects=False)).status_code == 400
+
+            after = (await lan.get("/api/session")).json()
+            assert after["status"] in ("awaiting_picker", "waiting_selection")
+            assert after["picker_url"] == "https://photos.google.com/picker/sess-1"
+            assert "sess-1" in fake_google.sessions
+
+            # QR encodes the LAN portal URL that guests can actually reach.
+            seen = []
+            original_make = main_mod.segno.make
+            def capture(content, **kwargs):
+                seen.append(content)
+                return original_make(content, **kwargs)
+            main_mod.segno.make = capture
+            try:
+                qr = await lan.get("/qr")
+                assert qr.status_code == 200
+            finally:
+                main_mod.segno.make = original_make
+            assert seen == ["http://192.168.1.50:8000"]
+
+    async def test_auth_return_rejects_bad_code(self, api):
+        bad = await api.get("/auth/return", params={"code": "not-a-code"}, follow_redirects=False)
+        assert bad.status_code == 400
+        missing = await api.get("/auth/return", follow_redirects=False)
+        assert missing.status_code == 400

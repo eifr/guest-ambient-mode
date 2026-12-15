@@ -127,6 +127,7 @@ class GuestStore:
         self._by_id: dict[str, GuestSession] = {}
         self._by_token: dict[str, GuestSession] = {}
         self._by_ip: dict[str, GuestSession] = {}
+        self._return_codes: dict[str, tuple[str, float]] = {}
 
     # -- creation / lookup -------------------------------------------------
     def create(self, ip: str, mac: Optional[str], display_name: str) -> GuestSession:
@@ -173,6 +174,37 @@ class GuestStore:
     def count(self) -> int:
         with self._lock:
             return len(self._by_id)
+
+    # -- one-time OAuth return codes (cross-host portal handoff) -----------
+    def issue_return_code(self, guest_id: str, ttl: float = 120.0) -> str:
+        with self._lock:
+            if guest_id not in self._by_id:
+                raise KeyError(guest_id)
+            self._purge_return_codes()
+            code = secrets.token_urlsafe(24)
+            self._return_codes[code] = (guest_id, self._clock() + ttl)
+            return code
+
+    def redeem_return_code(self, code: Optional[str]) -> Optional[GuestSession]:
+        if not code:
+            return None
+        with self._lock:
+            entry = self._return_codes.pop(code, None)
+            if entry is None:
+                return None
+            guest_id, expires_at = entry
+            if self._clock() > expires_at:
+                return None
+            session = self._by_id.get(guest_id)
+            return session if session and not session.revoked else None
+
+    def _purge_return_codes(self) -> None:
+        now = self._clock()
+        for code in [
+            c for c, (gid, exp) in self._return_codes.items()
+            if exp < now or gid not in self._by_id
+        ]:
+            self._return_codes.pop(code, None)
 
     # -- mutation ----------------------------------------------------------
     def update(self, guest_id: str, **fields) -> Optional[GuestSession]:
@@ -224,6 +256,8 @@ class GuestStore:
                 self._by_token.pop(token, None)
             if self._by_ip.get(session.ip) is session:
                 self._by_ip.pop(session.ip, None)
+            for code in [c for c, (gid, _) in self._return_codes.items() if gid == guest_id]:
+                self._return_codes.pop(code, None)
             session.wipe()
             return session
 

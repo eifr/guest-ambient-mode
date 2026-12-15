@@ -66,9 +66,14 @@ class Settings:
     # --- Google OAuth / Photos Picker ---
     google_client_id: str = ""
     google_client_secret: str = ""
-    # Public URL guests' phones use to reach this Pi. MUST be https for any
-    # non-localhost hostname (Google OAuth rule); see README.
+    # Public URL used for the Google OAuth redirect: ${PUBLIC_BASE_URL}/auth/callback.
+    # MUST be https:// for any non-localhost hostname (Google OAuth rule).
     public_base_url: str = "http://localhost:8000"
+    # URL guests' phones actually open (QR / landing page). Defaults to
+    # PUBLIC_BASE_URL. In a funnel/tunnel deployment set this to the Pi's LAN
+    # URL so the guest portal stays on the LAN (real client IP for the ARP
+    # presence monitor); the tunnel host then serves only /auth/callback.
+    guest_portal_url: str = ""
     picker_scope: str = "https://www.googleapis.com/auth/photospicker.mediaitems.readonly"
     google_oauth_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     google_oauth_token_url: str = "https://oauth2.googleapis.com/token"
@@ -106,6 +111,15 @@ class Settings:
     def redirect_uri(self) -> str:
         return self.public_base_url.rstrip("/") + "/auth/callback"
 
+    @property
+    def portal_url(self) -> str:
+        return (self.guest_portal_url or self.public_base_url).rstrip("/")
+
+    @property
+    def split_origin(self) -> bool:
+        from urllib.parse import urlsplit
+        return urlsplit(self.public_base_url).hostname != urlsplit(self.portal_url).hostname
+
     @classmethod
     def from_env(cls) -> "Settings":
         _load_dotenv_once()
@@ -113,6 +127,7 @@ class Settings:
             google_client_id=_env_str("GOOGLE_CLIENT_ID", ""),
             google_client_secret=_env_str("GOOGLE_CLIENT_SECRET", ""),
             public_base_url=_env_str("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/"),
+            guest_portal_url=_env_str("GUEST_PORTAL_URL", "").rstrip("/"),
             presence_poll_interval=_env_float("PRESENCE_POLL_INTERVAL", 30.0),
             disconnect_grace_seconds=_env_float("DISCONNECT_GRACE_SECONDS", 180.0),
             fallback_media_dir=_env_str("FALLBACK_MEDIA_DIR", str(REPO_ROOT / "fallback_media")),

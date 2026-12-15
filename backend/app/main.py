@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import io
 import json
 import logging
@@ -10,7 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import segno
 from fastapi import FastAPI, Request
@@ -73,13 +72,15 @@ def create_app(
             ip = ip[len("::ffff:"):]
         return ip or "0.0.0.0"
 
-    def set_session_cookie(response: Response, token: str) -> None:
+    def set_session_cookie(response: Response, token: str, secure: bool) -> None:
         response.set_cookie(
             COOKIE_NAME,
             token,
             httponly=True,
             samesite="lax",
-            secure=settings.public_base_url.startswith("https://"),
+            # Secure follows the origin the guest is actually on: the LAN
+            # portal may be plain http while the OAuth callback is https.
+            secure=secure,
             path="/",
         )
 
@@ -89,7 +90,7 @@ def create_app(
     def state_payload(session) -> dict:
         state = service.guest_state(session)
         state["oauth_configured"] = bool(settings.google_client_id and settings.google_client_secret)
-        state["public_base_url"] = settings.public_base_url
+        state["public_base_url"] = settings.portal_url
         if session.status == STATUS_SHARING:
             state["auth_url"] = None
         else:
@@ -115,6 +116,15 @@ def create_app(
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         path = request.url.path
+        if settings.split_origin:
+            pub_host = urlsplit(settings.public_base_url).hostname or ""
+            if (request.url.hostname or "") == pub_host and path not in ("/auth/callback", "/healthz"):
+                # A tunnel/funnel hostname must only serve the OAuth callback;
+                # the guest portal, TV feed and WebDAV stay on the LAN origin.
+                blocked = JSONResponse({"error": "not_found"}, status_code=404)
+                blocked.headers["Cache-Control"] = "no-store"
+                blocked.headers["X-Content-Type-Options"] = "nosniff"
+                return blocked
         if (
             path.startswith("/api/")
             or path in ("/", "/tv", "/qr", "/healthz")
@@ -147,7 +157,7 @@ def create_app(
     async def qr_code(format: str = "svg", scale: int = 8):
         fmt = (format or "svg").lower()
         scale = max(2, min(int(scale or 8), 20))
-        qr = segno.make(settings.public_base_url, error="m")
+        qr = segno.make(settings.portal_url, error="m")
         if fmt == "png":
             buf = io.BytesIO()
             qr.save(buf, kind="png", scale=scale, border=2, dark="#0b0d10", light="#ffffff")
@@ -179,7 +189,7 @@ def create_app(
         payload = state_payload(session)
         payload["token"] = session.token
         resp = JSONResponse(payload)
-        set_session_cookie(resp, session.token)
+        set_session_cookie(resp, session.token, request.url.scheme == "https")
         return resp
 
     @app.get("/api/session")
@@ -192,7 +202,7 @@ def create_app(
         payload = state_payload(session)
         resp = JSONResponse(payload)
         if session.token:
-            set_session_cookie(resp, session.token)
+            set_session_cookie(resp, session.token, request.url.scheme == "https")
         return resp
 
     @app.patch("/api/session")
@@ -269,11 +279,22 @@ def create_app(
             )
         if not picker_uri:
             return HTMLResponse(_simple_page("Session expired", "Please start again from the portal."), status_code=400)
-        resp = HTMLResponse(_picker_redirect_page(picker_uri))
-        resp.headers["Content-Security-Policy"] = (
-            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:"
-        )
-        set_session_cookie(resp, session.token)
+        # Hand the guest back to the portal origin (often the Pi's LAN address
+        # while this callback ran on an HTTPS tunnel host) with a single-use code.
+        return_code = service.store.issue_return_code(session.id)
+        dest = settings.portal_url + "/auth/return?code=" + quote(return_code)
+        return RedirectResponse(dest, status_code=302)
+
+    @app.get("/auth/return")
+    async def auth_return(request: Request, code: str = ""):
+        session = service.store.redeem_return_code(code)
+        if session is None:
+            return HTMLResponse(
+                _simple_page("Session expired", "This sign-in link is no longer valid. Scan the QR code on the TV again."),
+                status_code=400,
+            )
+        resp = RedirectResponse("/", status_code=302)
+        set_session_cookie(resp, session.token, request.url.scheme == "https")
         return resp
 
     # -- TV API ------------------------------------------------------------
@@ -304,7 +325,7 @@ def create_app(
                     "config": {
                         "slide_seconds": settings.slide_seconds,
                         "qr_url": "/qr?format=svg",
-                        "public_base_url": settings.public_base_url,
+                        "public_base_url": settings.portal_url,
                     },
                 }
                 yield f"data: {_dumps(hello)}\n\n"
@@ -409,45 +430,6 @@ def _mime_for(suffix: str) -> str:
         ".gif": "image/gif",
         ".bmp": "image/bmp",
     }.get(suffix, "application/octet-stream")
-
-
-def _picker_redirect_page(picker_uri: str) -> str:
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Open Google Photos</title>
-<style>
-  :root {{ color-scheme: dark; }}
-  body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
-         background: #0b0d10; color: #e8eaed; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }}
-  main {{ max-width: 22rem; padding: 2rem 1.5rem; text-align: center; }}
-  h1 {{ font-size: 1.15rem; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 .6rem; }}
-  p {{ font-size: .9rem; line-height: 1.55; color: #9aa0a6; margin: 0 0 1.5rem; }}
-  a.btn {{ display: block; padding: .85rem 1rem; border-radius: 10px; text-decoration: none;
-          background: #e8eaed; color: #0b0d10; font-weight: 600; font-size: .95rem; margin-bottom: .75rem; }}
-  a.link {{ color: #8ab4f8; text-decoration: none; font-size: .88rem; }}
-</style>
-</head>
-<body>
-<main>
-  <h1>Pick your photos</h1>
-  <p>Google Photos opens in a new tab. Choose your photos, tap <strong>Done</strong>, then come back to this tab - it continues on its own.</p>
-  <a class="btn" id="open" href="{html.escape(picker_uri, quote=True)}" target="_blank" rel="noopener">Open Google Photos</a>
-  <a class="link" href="/">I'm done - back to the portal</a>
-</main>
-<script>
-  // Returning to this tab after finishing in Google Photos updates automatically.
-  window.setInterval(function () {{
-    fetch("/api/session", {{ credentials: "same-origin" }})
-      .then(function (r) {{ return r.json(); }})
-      .then(function (d) {{ if (d.status === "sharing" || d.status === "empty") window.location.replace("/"); }})
-      .catch(function () {{}});
-  }}, 2500);
-</script>
-</body>
-</html>"""
 
 
 def _simple_page(title: str, message: str) -> str:

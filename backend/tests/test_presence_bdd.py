@@ -27,7 +27,7 @@ def given_guest_sharing(ctx):
     async def go():
         data = await onboard_guest(ctx["client"], "Alex")
         cb = await ctx["client"].get(
-            "/auth/callback", params={"code": "auth-code", "state": data["token"]}
+            "/auth/callback", params={"code": "auth-code", "state": data["token"]}, follow_redirects=True
         )
         assert cb.status_code == 200
         sid = max(ctx["fake"].sessions, key=lambda k: int(k.split("-")[1]))

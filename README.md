@@ -26,7 +26,7 @@ photos.
   screensaver WebView if you want the `/tv` player as the native Daydream
 - **Zero persistence** — sessions live in a thread-safe in-memory store; images
   stream Google → RAM (bounded LRU/TTL cache) → TV; nothing touches disk
-- **87 automated tests** — unit, HTTP integration, and Gherkin BDD scenarios
+- **92 automated tests** — unit, HTTP integration, and Gherkin BDD scenarios
 
 ---
 
@@ -201,14 +201,37 @@ access. Pick one of these:
 5. Set `PUBLIC_BASE_URL=https://photos.example.com` and add
    `https://photos.example.com/auth/callback` in Google Cloud Console.
 
-**Option B — HTTPS tunnel (simplest, exposes the portal):**
+**Option B — HTTPS tunnel for the OAuth callback only (Tailscale Funnel /
+Cloudflare Tunnel / ngrok):**
 
-Run Cloudflare Tunnel / Tailscale Funnel / ngrok to `http://localhost:8000`
-and set `PUBLIC_BASE_URL` to the tunnel URL + add its `/auth/callback` redirect
-URI. Note traffic is reachable from outside (even though guest photos are
-fetched by the Pi and the TV stays on LAN). Protect the tunnel with access
-controls if your provider supports them, and remember WebDAV remains open on
-the LAN only.
+Set `PUBLIC_BASE_URL` to the tunnel URL (e.g. `https://my-pi.tailnet.ts.net`)
+and add `${PUBLIC_BASE_URL}/auth/callback` as the redirect URI. Also set
+`GUEST_PORTAL_URL` to the Pi's LAN address (e.g. `http://192.168.8.243:8000`);
+it defaults to `PUBLIC_BASE_URL` when omitted.
+
+How split-origin mode works:
+
+- The QR code and guest portal use `GUEST_PORTAL_URL` on the LAN, so the
+  presence monitor sees each guest's real LAN IP/MAC and ARP/ping auto-purge
+  keeps working. (Requests proxied through a tunnel all appear to come from the
+  proxy, so serving the portal via the tunnel would break Wi-Fi-departure
+  detection.)
+- "Choose photos from Google Photos" still starts OAuth with
+  `redirect_uri=${PUBLIC_BASE_URL}/auth/callback`. Google returns the phone to
+  the HTTPS tunnel host; the backend exchanges the code, creates the Picker
+  session, and redirects to `${GUEST_PORTAL_URL}/auth/return?code=<one-time
+  code>` so the session cookie is issued on the LAN origin. The code is
+  single-use and expires after 2 minutes; the long-lived session token never
+  appears in a URL.
+- While the two origins differ, the tunnel host deliberately returns `404` for
+  everything except `/auth/callback` and `/healthz`. `/tv`, `/api/events`,
+  `/api/tv/bootstrap`, `/api/media`, `/webdav`, `/` and `/api/session` remain
+  reachable only on the LAN origin, so a public tunnel URL cannot be used to
+  watch the TV feed or download shared photos.
+- The tunnel must reach the Pi on port 8000 (for Tailscale Funnel:
+  `tailscale funnel --bg 8000`; enabling Funnel requires HTTPS certificates +
+  Funnel in the tailnet admin console). Guest phones need normal internet
+  access for the Google sign-in hop; everything else stays on the LAN.
 
 **Option C — local dev/test only:**
 
@@ -278,11 +301,13 @@ Requires `python3-venv`, `iproute2`, `iputils-ping`, `rsync`.
 ## How guests use it
 
 1. TV is idle → shows the QR card (corner over fallback slides, or centre hero).
-2. Guest scans with the phone camera → opens `PUBLIC_BASE_URL` (the landing
-   page).
+2. Guest scans with the phone camera → opens `GUEST_PORTAL_URL` (the LAN
+   landing page; defaults to `PUBLIC_BASE_URL`).
 3. Optional name ("Your name on screen") → **Choose photos from Google Photos**
-   → Google sign-in/consent (Photos Picker scope only) → Google Photos Picker
-   opens → pick photos → **Done** → return to the portal tab.
+   → Google sign-in/consent (Photos Picker scope only) → returned to the portal,
+   which offers **Open Google Photos picker** (opens Google's picker in a new
+   tab) → pick photos → **Done** → return to the portal tab, which picks up the
+   selection automatically.
 4. The portal polls the server; the server polls the Picker session, fetches
    the selected `mediaItems` into RAM, and pushes an SSE `snapshot` to the TV.
    Photos start playing with "Shared by Alex" attribution.
@@ -470,7 +495,8 @@ portal token and learned IP/MAC, not by a fixed MAC.
 |---|---|---|
 | `GOOGLE_CLIENT_ID` | — | OAuth Web client id (required for sharing) |
 | `GOOGLE_CLIENT_SECRET` | — | OAuth Web client secret |
-| `PUBLIC_BASE_URL` | `http://localhost:8000` | Guest-facing URL; redirect URI is `${PUBLIC_BASE_URL}/auth/callback`; encoded in `/qr` |
+| `PUBLIC_BASE_URL` | `http://localhost:8000` | OAuth origin (HTTPS required by Google); redirect URI is `${PUBLIC_BASE_URL}/auth/callback` |
+| `GUEST_PORTAL_URL` | `PUBLIC_BASE_URL` | URL guests' phones open (LAN portal); encoded in `/qr`. Set to the Pi's LAN URL when using a tunnel for OAuth — the tunnel host then serves only `/auth/callback` + `/healthz` |
 | `PRESENCE_POLL_INTERVAL` | `30` | Seconds between presence sweeps |
 | `DISCONNECT_GRACE_SECONDS` | `180` | Absence time before a guest is purged |
 | `PRESENCE_PROBE_TIMEOUT` | `1.0` | Per-IP ping timeout (s) |
@@ -496,7 +522,7 @@ portal token and learned IP/MAC, not by a fixed MAC.
 |---|---|
 | `GET /` | Mobile-first guest landing page |
 | `GET /tv` | TV ambient player |
-| `GET /qr?format=svg\|png&scale=2..20` | QR code of `PUBLIC_BASE_URL` |
+| `GET /qr?format=svg\|png&scale=2..20` | QR code of `GUEST_PORTAL_URL` (falls back to `PUBLIC_BASE_URL`) |
 | `GET /healthz` | `{status, version, sharing_guests}` |
 | `POST /api/session` | Create/refresh guest session (cookie `gam_session` + JSON `token`); optional `{display_name}` |
 | `GET /api/session` | Current guest state (`pending` → `awaiting_picker` / `waiting_selection` → `sharing` / `empty`), polling Picker when ready |
@@ -504,7 +530,8 @@ portal token and learned IP/MAC, not by a fixed MAC.
 | `POST /api/session/picker` | Create a fresh Picker session (re-open / change photos); returns `auth_url` if re-auth needed |
 | `POST /api/session/leave` | Stop sharing now: immediate wipe + TV notification + remote Picker delete |
 | `GET /auth/google` | Redirect to Google OAuth (Picker scope, offline access, state = guest token) |
-| `GET /auth/callback` | Code exchange, create Picker session, redirect page to `pickerUri` |
+| `GET /auth/callback` | Code exchange, create Picker session, redirect to `${GUEST_PORTAL_URL}/auth/return?code=…` |
+| `GET /auth/return` | Redeem the single-use return code, set the portal cookie, redirect to `/` |
 | `GET /api/tv/bootstrap` | Snapshot for the TV: guests, fallback slides, config |
 | `GET /api/events` | SSE stream: initial `snapshot`, updates, `guest_removed`; 15 s keepalives |
 | `GET /api/media/{guest_id}/{item_id}?w=1920` | RAM-proxied photo (sizing 64–3840 px, auth to Google, token/baseUrl refresh + retries) |
@@ -580,13 +607,14 @@ scripted clients); TV, media and WebDAV endpoints are open on the LAN by design
 ```bash
 cd backend
 python3 -m venv ../.venv && ../.venv/bin/pip install -r requirements-dev.txt
-../.venv/bin/python -m pytest          # 87 tests, all offline
+../.venv/bin/python -m pytest          # 92 tests, all offline
 ```
 
 - **Unit:** store wipe guarantees, sanitisation, RAM cache TTL/LRU/clear,
-  picker URL/normalisation/pagination, env parsing, presence grace state machine
-  (visible, absent < grace, absent ≥ grace, reappear reset, stale ARP, ping
-  fallback, MAC learning, other LAN clients).
+  picker URL/normalisation/pagination, env parsing, one-time return codes,
+  split-origin settings, presence grace state machine (visible, absent < grace,
+  absent ≥ grace, reappear reset, stale ARP, ping fallback, MAC learning, other
+  LAN clients).
 - **HTTP integration** (httpx ASGI client + fake Google OAuth/Picker/image host):
   landing/TV/QR pages, OAuth redirect + callback, picker polling and throttling,
   empty selection, restart picker, full media proxy flow (auth header, cache hit,
@@ -594,7 +622,9 @@ python3 -m venv ../.venv && ../.venv/bin/pip install -r requirements-dev.txt
   401 → refresh-token grant + retry, 502 on upstream failure), TV bootstrap and
   SSE snapshot payload, manual leave wipe, disconnect-past-grace wipe (including
   cache bytes, scrub and remote Picker DELETE), guest returning within grace,
-  fallback media serving, WebDAV PROPFIND/GET/HEAD/DEPTH/405/purge/encoding.
+  fallback media serving, WebDAV PROPFIND/GET/HEAD/DEPTH/405/purge/encoding,
+  split-origin tunnel handoff (callback → one-time code → LAN cookie, public
+  host 404s, LAN portal/QR stay local).
 - **BDD (Gherkin, `pytest-bdd`):** `tests/features/*.feature` —
   `picker_baseurl_refresh.feature`, `presence_purge.feature`,
   `webdav_aerial_views.feature`.
@@ -640,8 +670,14 @@ python3 -m venv ../.venv && ../.venv/bin/pip install -r requirements-dev.txt
 - **Aerial Views keeps showing a departed guest's photo for a while** — Aerial
   Views caches its playlist; the WebDAV URLs 404 immediately, but its list
   refreshes on its schedule. Use the `/tv` player/DreamService for instant cuts.
-- **TV shows stale QR target** — `/qr` encodes `PUBLIC_BASE_URL`; change `.env`
-  and restart.
+- **TV shows stale QR target** — `/qr` encodes `GUEST_PORTAL_URL` (or
+  `PUBLIC_BASE_URL` if unset); change `.env` and restart.
+- **Public tunnel URL returns 404 for `/` or `/tv`** — expected in split-origin
+  mode only `/auth/callback` and `/healthz` are public. Guests open the LAN
+  `GUEST_PORTAL_URL` (QR).
+- **Guest phone can't open the portal after scanning** — the phone must be on
+  the same Wi-Fi (the portal is intentionally LAN-only); only the Google
+  sign-in hop uses the tunnel.
 - **Pi runs hot / slow during slideshows** — lower fallback image sizes; the TV
   requests 1920 px; avoid 4K guest originals being resized server-side (Google
   does the resize for you via the sizing suffix).

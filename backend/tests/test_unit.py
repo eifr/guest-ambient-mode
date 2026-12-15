@@ -102,6 +102,28 @@ class TestEphemeralStore:
         assert "base_url" not in flat
         assert "lh3.googleusercontent.com" not in flat
 
+    def test_return_code_is_single_use_and_expires(self):
+        clock = FakeClock()
+        store = GuestStore(clock=clock)
+        session = store.create(ip="192.168.1.50", mac=None, display_name="Alex")
+
+        code = store.issue_return_code(session.id, ttl=120)
+        assert store.redeem_return_code(code) is session
+        assert store.redeem_return_code(code) is None  # single use
+
+        expiring = store.issue_return_code(session.id, ttl=60)
+        clock.advance(61)
+        assert store.redeem_return_code(expiring) is None
+        assert store.redeem_return_code("") is None
+        assert store.redeem_return_code(None) is None
+
+    def test_removing_guest_invalidates_pending_return_codes(self):
+        store = GuestStore(clock=FakeClock())
+        session = store.create(ip="192.168.1.50", mac=None, display_name="Alex")
+        code = store.issue_return_code(session.id)
+        store.remove(session.id)
+        assert store.redeem_return_code(code) is None
+
     def test_scrub_handles_none_and_empty(self):
         best_effort_scrub(None)
         best_effort_scrub("")
@@ -270,6 +292,20 @@ class TestSettingsFromEnv:
         assert s.public_base_url == "https://photos.example.test"
         assert s.redirect_uri == "https://photos.example.test/auth/callback"
         assert s.enable_background_tasks is True
+
+    def test_guest_portal_url_defaults_and_split_origin(self, monkeypatch):
+        monkeypatch.setenv("GAM_ENV_FILE", "/nonexistent/.env")
+        monkeypatch.setenv("PUBLIC_BASE_URL", "https://tunnel.example.test")
+        monkeypatch.delenv("GUEST_PORTAL_URL", raising=False)
+        s = Settings.from_env()
+        assert s.portal_url == "https://tunnel.example.test"
+        assert s.split_origin is False
+
+        monkeypatch.setenv("GUEST_PORTAL_URL", "http://192.168.1.50:8000/")
+        s2 = Settings.from_env()
+        assert s2.portal_url == "http://192.168.1.50:8000"
+        assert s2.redirect_uri == "https://tunnel.example.test/auth/callback"
+        assert s2.split_origin is True
 
     def test_invalid_numbers_fall_back_to_defaults(self, monkeypatch):
         monkeypatch.setenv("GAM_ENV_FILE", "/nonexistent/.env")
