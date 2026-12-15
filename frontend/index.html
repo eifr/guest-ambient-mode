@@ -24,18 +24,31 @@
     </section>
 
     <section class="panel" aria-live="polite">
+      <input id="photoInput" class="sr-only" type="file"
+             accept="image/jpeg,image/png,image/webp,image/gif,image/bmp" multiple
+             tabindex="-1" aria-hidden="true">
+
       <div id="view-idle">
         <label class="field" for="nameInput">
           <span class="field-label">Your name on screen <em>optional</em></span>
           <input id="nameInput" type="text" maxlength="32" placeholder="Alex"
                  autocomplete="given-name" autocapitalize="words" spellcheck="false">
         </label>
-        <button class="btn btn-primary" id="startBtn" type="button">Choose photos from Google Photos</button>
+        <div class="btn-stack">
+          <button class="btn btn-primary" id="pickLocalBtn" type="button">Choose photos from this phone</button>
+          <button class="btn btn-secondary" id="startBtn" type="button">Use Google Photos instead</button>
+        </div>
+        <p class="hint small" id="uploadNote">Pick photos from your camera roll. No sign-in needed.</p>
         <ol class="steps">
-          <li><span class="num">1</span><span>Pick the photos you want in Google Photos.</span></li>
+          <li><span class="num">1</span><span>Pick the photos you want from your phone or Google Photos.</span></li>
           <li><span class="num">2</span><span>They show up on the living room TV on their own.</span></li>
           <li><span class="num">3</span><span>Leave the Wi-Fi, or tap stop. They're gone.</span></li>
         </ol>
+      </div>
+
+      <div id="view-uploading" hidden>
+        <p class="status status-live"><span class="dot"></span><span id="uploadStatus">Adding photo…</span></p>
+        <p class="hint">They appear on the TV as they arrive. Everything stays in the Pi's memory.</p>
       </div>
 
       <div id="view-picker" hidden>
@@ -49,13 +62,19 @@
         <p class="status status-live"><span class="dot"></span><span id="sharingStatus">Sharing to the TV</span></p>
         <p class="hint" id="sharingOwner">Shared by Guest</p>
         <ul class="photo-list" id="photoList"></ul>
-        <button class="btn btn-secondary" id="addMoreBtn" type="button">Add or change photos</button>
+        <div class="btn-stack">
+          <button class="btn btn-secondary" id="addLocalBtn" type="button">Add more from this phone</button>
+          <button class="btn btn-ghost" id="addMoreBtn" type="button">Add from Google Photos</button>
+        </div>
         <button class="btn btn-quiet" id="leaveBtn" type="button">Stop sharing and leave now</button>
       </div>
 
       <div id="view-empty" hidden>
         <p class="status"><span class="dot"></span><span>No photos were selected.</span></p>
-        <button class="btn btn-primary" id="retryBtn" type="button">Pick photos again</button>
+        <div class="btn-stack">
+          <button class="btn btn-primary" id="retryLocalBtn" type="button">Pick photos from this phone</button>
+          <button class="btn btn-secondary" id="retryBtn" type="button">Use Google Photos</button>
+        </div>
         <button class="btn btn-quiet" id="leaveBtn2" type="button">Stop sharing and leave now</button>
       </div>
 
@@ -63,7 +82,7 @@
     </section>
 
     <footer class="foot">
-      <p>Photos stream through the Pi's memory and are never saved to disk.</p>
+      <p>Photos stay in the Pi's memory and are never saved to disk.</p>
       <p>Leaving the Wi-Fi clears everything within a few minutes.</p>
     </footer>
   </main>

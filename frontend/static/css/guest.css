@@ -194,6 +194,32 @@ input[type="text"]:focus {
 
 .btn-quiet:active { color: var(--text); }
 
+.btn-stack {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.btn-stack .btn { margin-top: 0; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.hint.small {
+  margin: 0.75rem 0 0;
+  font-size: 0.8rem;
+  color: var(--faint);
+}
+
 .steps {
   list-style: none;
   margin: 1.25rem 0 0;

@@ -167,6 +167,8 @@ class MediaProxy:
                 return False
             now = self._clock()
             previous = {m.id: m for m in fresh.media}
+            # Direct uploads live only in RAM and must survive Google refreshes.
+            local_items = [m for m in fresh.media if m.data is not None]
             items: list[MediaItem] = []
             seen: set[str] = set()
             for entry in raw:
@@ -182,12 +184,12 @@ class MediaProxy:
                 # A refresh that returns nothing is treated as a transient API
                 # quirk; keep serving the URLs we have until they really expire.
                 return False
-            self._store.set_media(fresh.id, items, STATUS_SHARING)
+            self._store.set_media(fresh.id, items + local_items, STATUS_SHARING)
             self._cache.clear_for_guest(fresh.id)
             return True
 
     async def refresh_if_stale(self, session: GuestSession) -> bool:
-        if not session.media:
+        if not session.media or not session.picker_session_id:
             return False
         if self._clock() - session.media_fetched_at < self._s.baseurl_refresh_seconds:
             return False
@@ -224,7 +226,17 @@ class MediaProxy:
         if session is None or session.status != STATUS_SHARING:
             raise MediaNotFound("guest not sharing")
         item = session.item(item_id)
-        if item is None or not item.base_url:
+        if item is None:
+            raise MediaNotFound("photo not found")
+        if item.data is not None:
+            # Direct phone upload: already in RAM, never cached twice or proxied.
+            return FetchedImage(
+                data=item.data,
+                content_type=item.mime_type,
+                etag=f'"{guest_id}-{item.id}-local"',
+                size=len(item.data),
+            )
+        if not item.base_url:
             raise MediaNotFound("photo not found")
 
         # Refresh baseUrls proactively before they expire (~60 min) so the
@@ -242,7 +254,16 @@ class MediaProxy:
             if session is None or session.status != STATUS_SHARING:
                 raise MediaNotFound("guest not sharing")
             item = session.item(item_id)
-            if item is None or not item.base_url:
+            if item is None:
+                raise MediaNotFound("photo not found")
+            if item.data is not None:
+                return FetchedImage(
+                    data=item.data,
+                    content_type=item.mime_type,
+                    etag=f'"{guest_id}-{item.id}-local"',
+                    size=len(item.data),
+                )
+            if not item.base_url:
                 raise MediaNotFound("photo not found")
 
             token = await self.ensure_access_token(session, force=token_refreshed)

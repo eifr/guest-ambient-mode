@@ -90,6 +90,11 @@ class Settings:
     media_cache_ttl_seconds: float = 300.0
     media_cache_max_bytes: int = 24 * 1024 * 1024
     max_image_bytes: int = 8 * 1024 * 1024
+    # --- Direct phone uploads (no Google account required) ---
+    upload_enabled: bool = True
+    upload_max_file_bytes: int = 8 * 1024 * 1024
+    upload_max_guest_bytes: int = 40 * 1024 * 1024
+    upload_max_items: int = 60
     # Google Picker baseUrls expire ~60 minutes after issue. Refresh well before.
     baseurl_refresh_seconds: float = 3000.0
     access_token_refresh_margin_seconds: float = 120.0
@@ -134,6 +139,10 @@ class Settings:
             media_cache_ttl_seconds=_env_float("MEDIA_CACHE_TTL_SECONDS", 300.0),
             media_cache_max_bytes=_env_int("MEDIA_CACHE_MAX_BYTES", 24 * 1024 * 1024),
             max_image_bytes=_env_int("MAX_IMAGE_BYTES", 8 * 1024 * 1024),
+            upload_enabled=_env_bool("UPLOAD_ENABLED", True),
+            upload_max_file_bytes=_env_int("UPLOAD_MAX_FILE_BYTES", 8 * 1024 * 1024),
+            upload_max_guest_bytes=_env_int("UPLOAD_MAX_GUEST_BYTES", 40 * 1024 * 1024),
+            upload_max_items=_env_int("UPLOAD_MAX_ITEMS", 60),
             baseurl_refresh_seconds=_env_float("BASEURL_REFRESH_SECONDS", 3000.0),
             access_token_refresh_margin_seconds=_env_float("ACCESS_TOKEN_REFRESH_MARGIN_SECONDS", 120.0),
             picker_poll_interval=_env_float("PICKER_POLL_INTERVAL", 3.0),

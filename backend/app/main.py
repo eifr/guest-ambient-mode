@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import Settings
 from .picker import PickerAuthError, PickerError
 from .proxy import MediaNotFound, MediaUpstreamError
-from .service import GuestAmbientService
+from .service import GuestAmbientService, UploadError, size_label
 from .store import STATUS_AWAITING_PICKER, STATUS_EMPTY, STATUS_SHARING, STATUS_WAITING_SELECTION
 from .webdav import WRITE_METHODS, WebDAV
 
@@ -97,6 +97,9 @@ def create_app(
             state["auth_url"] = service.auth_url(session)
         state["picker_url"] = session.picker_uri if session.status in (STATUS_AWAITING_PICKER, STATUS_WAITING_SELECTION) else None
         state["qr_url"] = "/qr?format=svg"
+        state["upload_enabled"] = settings.upload_enabled
+        state["upload_max_file_bytes"] = settings.upload_max_file_bytes
+        state["upload_max_items"] = settings.upload_max_items
         return state
 
     async def resolve_guest(request: Request):
@@ -196,7 +199,15 @@ def create_app(
     async def get_session(request: Request):
         session = await resolve_guest(request)
         if session is None:
-            return JSONResponse({"status": "none"})
+            return JSONResponse(
+                {
+                    "status": "none",
+                    "oauth_configured": bool(settings.google_client_id and settings.google_client_secret),
+                    "upload_enabled": settings.upload_enabled,
+                    "upload_max_file_bytes": settings.upload_max_file_bytes,
+                    "upload_max_items": settings.upload_max_items,
+                }
+            )
         if session.status in (STATUS_AWAITING_PICKER, STATUS_WAITING_SELECTION):
             session = await service.poll_picker(session)
         payload = state_payload(session)
@@ -214,6 +225,35 @@ def create_app(
         if "display_name" in body:
             session = service.set_display_name(session, str(body.get("display_name") or ""))
         return JSONResponse(state_payload(session))
+
+    @app.post("/api/session/upload")
+    async def upload_photo(request: Request, filename: str = "photo.jpg"):
+        """Raw-body upload of one photo. Bytes are kept in RAM only."""
+        if not settings.upload_enabled:
+            return JSONResponse({"error": "Direct photo uploads are disabled."}, status_code=403)
+        session = await resolve_guest(request)
+        if session is None:
+            return JSONResponse({"error": "Start a session first by scanning the QR code again."}, status_code=404)
+        limit = settings.upload_max_file_bytes
+        too_large = f"Photo is too large (max {size_label(limit)})."
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > limit:
+            return JSONResponse({"error": too_large}, status_code=413)
+        buf = bytearray()
+        async for chunk in request.stream():
+            if len(buf) + len(chunk) > limit:
+                return JSONResponse({"error": too_large}, status_code=413)
+            buf.extend(chunk)
+        try:
+            fresh = service.upload_media(session, filename, bytes(buf))
+        except UploadError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status_code)
+        resp = JSONResponse(state_payload(fresh))
+        set_session_cookie(resp, fresh.token, request.url.scheme == "https")
+        return resp
 
     @app.post("/api/session/leave")
     async def leave_session(request: Request):

@@ -5,9 +5,11 @@
   var state = null;
   var pollTimer = null;
   var nameTimer = null;
+  var uploading = false;
 
   var views = {
     idle: document.getElementById("view-idle"),
+    uploading: document.getElementById("view-uploading"),
     picker: document.getElementById("view-picker"),
     sharing: document.getElementById("view-sharing"),
     empty: document.getElementById("view-empty")
@@ -15,6 +17,12 @@
   var nameInput = document.getElementById("nameInput");
   var errorText = document.getElementById("errorText");
   var headerState = document.getElementById("headerState");
+  var photoInput = document.getElementById("photoInput");
+  var uploadNote = document.getElementById("uploadNote");
+
+  var LOCAL_BUTTONS = ["pickLocalBtn", "addLocalBtn", "retryLocalBtn"];
+  var GOOGLE_BUTTONS = ["startBtn", "addMoreBtn", "retryBtn"];
+  var ALL_BUTTONS = LOCAL_BUTTONS.concat(GOOGLE_BUTTONS, ["leaveBtn", "leaveBtn2", "openPickerBtn", "restartPickerBtn"]);
 
   function show(view) {
     Object.keys(views).forEach(function (key) {
@@ -56,6 +64,45 @@
     return (nameInput.value || "").trim();
   }
 
+  function formatLimit(bytes) {
+    if (!bytes) return "";
+    if (bytes >= 1024 * 1024) return Math.round(bytes / (1024 * 1024)) + " MB";
+    if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
+    return bytes + " bytes";
+  }
+
+  function applyCapabilities() {
+    var uploads = !state || state.upload_enabled !== false;
+    var google = !state || state.oauth_configured !== false;
+    LOCAL_BUTTONS.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.hidden = !uploads;
+    });
+    GOOGLE_BUTTONS.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.hidden = !google;
+    });
+    if (uploadNote) {
+      if (!uploads) {
+        uploadNote.textContent = "Direct photo uploads are disabled on this TV.";
+      } else {
+        var maxItems = state && state.upload_max_items ? state.upload_max_items : 0;
+        var maxFile = state && state.upload_max_file_bytes ? formatLimit(state.upload_max_file_bytes) : "";
+        uploadNote.textContent = maxItems
+          ? "Pick photos from your camera roll. No sign-in needed." +
+            (maxFile ? " Up to " + maxItems + " photos, " + maxFile + " each." : "")
+          : "Pick photos from your camera roll. No sign-in needed.";
+      }
+    }
+  }
+
+  function setBusy(disabled) {
+    ALL_BUTTONS.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.disabled = disabled;
+    });
+  }
+
   function renderThumbs(items) {
     var list = document.getElementById("photoList");
     list.textContent = "";
@@ -88,6 +135,7 @@
       document.getElementById("sharingOwner").textContent = "Shared by " + (state.display_name || "Guest");
       renderThumbs(state.items || []);
       headerState.hidden = false;
+      applyCapabilities();
       show("sharing");
       return;
     }
@@ -95,6 +143,7 @@
     headerState.hidden = true;
 
     if (state.status === "empty") {
+      applyCapabilities();
       show("empty");
       return;
     }
@@ -102,6 +151,7 @@
     if (state.status === "awaiting_picker" || state.status === "waiting_selection") {
       document.getElementById("pickerStatus").textContent =
         state.status === "waiting_selection" ? "Waiting for you to finish picking" : "Waiting for you to open the picker";
+      applyCapabilities();
       show("picker");
       startPolling();
       return;
@@ -109,6 +159,7 @@
 
     // none / pending
     nameInput.value = state.display_name && state.display_name !== "Guest" ? state.display_name : nameInput.value;
+    applyCapabilities();
     show("idle");
   }
 
@@ -125,6 +176,7 @@
   }
 
   function refresh() {
+    if (uploading) return Promise.resolve(state);
     return api("/api/session").then(function (data) {
       if (!state || data.status !== state.status || data.item_count !== state.item_count) {
         render(data);
@@ -132,7 +184,7 @@
         state = data;
       }
       return data;
-    }).catch(function () { /* transient */ });
+    }).catch(function () { return state; });
   }
 
   function beginSession() {
@@ -164,6 +216,82 @@
     });
   }
 
+  // -- local photo picker: pick from the phone's own gallery ----------------
+  function pickLocal() {
+    if (uploading) return;
+    setError("");
+    photoInput.click();
+  }
+
+  function onFilesSelected() {
+    var files = Array.prototype.slice.call(photoInput.files || []);
+    photoInput.value = "";
+    if (!files.length || uploading) return;
+    uploadFiles(files);
+  }
+
+  async function uploadOne(file, index, total) {
+    var statusEl = document.getElementById("uploadStatus");
+    statusEl.textContent = total === 1
+      ? "Adding photo…"
+      : "Adding photo " + (index + 1) + " of " + total + "…";
+    var resp = await fetch(
+      "/api/session/upload?filename=" + encodeURIComponent(file.name || "photo.jpg"),
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Accept": "application/json",
+          "Content-Type": file.type || "application/octet-stream"
+        },
+        body: file
+      }
+    );
+    var data = await resp.json().catch(function () { return {}; });
+    if (!resp.ok) {
+      throw new Error(data.error || ("Couldn't add that photo (" + resp.status + ")"));
+    }
+    return data;
+  }
+
+  async function uploadFiles(files) {
+    uploading = true;
+    stopPolling();
+    setBusy(true);
+    applyCapabilities();
+    show("uploading");
+    document.getElementById("uploadStatus").textContent =
+      files.length === 1 ? "Adding photo…" : "Adding 1 of " + files.length + "…";
+
+    var added = 0;
+    var firstError = null;
+    try {
+      if (!state || state.status === "none" || !state.guest_id) {
+        state = await api("/api/session", { method: "POST", body: { display_name: firstName() } });
+      }
+      for (var i = 0; i < files.length; i++) {
+        try {
+          state = await uploadOne(files[i], i, files.length);
+          added += 1;
+        } catch (err) {
+          if (!firstError) firstError = err.message || "Couldn't add that photo.";
+        }
+      }
+      var fresh = await api("/api/session").catch(function () { return state; });
+      uploading = false;
+      setBusy(false);
+      render(fresh || { status: "none" });
+      if (firstError) {
+        setError((added > 0 ? "Some photos weren't added: " : "") + firstError);
+      }
+    } catch (err) {
+      uploading = false;
+      setBusy(false);
+      render(state || { status: "none" });
+      setError("Couldn't add photos. " + (err.message || "Please try again."));
+    }
+  }
+
   function openPickerAgain() {
     setError("");
     var btn = document.getElementById("addMoreBtn");
@@ -187,6 +315,7 @@
       leaveButtons(false);
       document.getElementById("photoList").textContent = "";
       nameInput.value = "";
+      photoInput.value = "";
       render({ status: "none" });
     }).catch(function (err) {
       leaveButtons(false);
@@ -215,6 +344,11 @@
     window.clearTimeout(nameTimer);
     nameTimer = window.setTimeout(saveName, 500);
   });
+
+  photoInput.addEventListener("change", onFilesSelected);
+  document.getElementById("pickLocalBtn").addEventListener("click", pickLocal);
+  document.getElementById("addLocalBtn").addEventListener("click", pickLocal);
+  document.getElementById("retryLocalBtn").addEventListener("click", pickLocal);
 
   document.getElementById("startBtn").addEventListener("click", beginSession);
   document.getElementById("openPickerBtn").addEventListener("click", function () {

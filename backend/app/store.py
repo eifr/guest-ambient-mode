@@ -50,12 +50,21 @@ class MediaItem:
     create_time: str = ""
     base_url_fetched_at: float = 0.0
     size: Optional[int] = None
+    # Direct phone uploads keep their bytes here (RAM only, never disk).
+    # Picker items have data=None and a Google baseUrl instead.
+    data: Optional[bytes] = None
+    source: str = "picker"
 
     def wipe(self) -> None:
-        best_effort_scrub(self.base_url)
+        if self.base_url:
+            best_effort_scrub(self.base_url)
         self.base_url = ""
         self.filename = ""
         self.create_time = ""
+        # Drop the reference to uploaded bytes; the session/object is also
+        # removed from every store index so the payload can be collected.
+        self.data = None
+        self.source = ""
 
 
 @dataclass
@@ -99,6 +108,7 @@ class GuestSession:
                     "width": m.width,
                     "height": m.height,
                     "size": m.size,
+                    "source": m.source,
                     "url": f"/api/media/{self.id}/{m.id}",
                 }
                 for m in self.media
@@ -238,11 +248,32 @@ class GuestStore:
                 return None
             old = session.media
             session.media = items
+            # Keep items that are reused in the new list (e.g. local uploads
+            # preserved across a Google baseUrl refresh); wipe the rest.
+            kept = {id(m) for m in items}
             for m in old:
-                m.wipe()
+                if id(m) not in kept:
+                    m.wipe()
             session.status = status
             stamp = self._clock() if now is None else now
             session.media_fetched_at = stamp
+            return session
+
+    def append_media(
+        self, guest_id: str, items: list[MediaItem], status: str, now: Optional[float] = None
+    ) -> Optional[GuestSession]:
+        """Append media items (direct uploads) to a live session."""
+        with self._lock:
+            session = self._by_id.get(guest_id)
+            if not session or session.revoked:
+                for m in items:
+                    m.wipe()
+                return None
+            session.media.extend(items)
+            session.status = status
+            stamp = self._clock() if now is None else now
+            if session.picker_session_id is None:
+                session.media_fetched_at = stamp
             return session
 
     def remove(self, guest_id: str) -> Optional[GuestSession]:

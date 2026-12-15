@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import secrets
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -30,6 +31,45 @@ log = logging.getLogger("guest_ambient")
 
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 _PENDING_STATUSES = {STATUS_PENDING, STATUS_AWAITING_PICKER, STATUS_WAITING_SELECTION}
+
+
+class UploadError(Exception):
+    """User-facing validation error for direct photo uploads."""
+
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def detect_image_type(data: bytes) -> Optional[tuple[str, str]]:
+    """Sniff the real image type from magic bytes; never trust the filename."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", ".png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif", ".gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    if data[:2] == b"BM":
+        return "image/bmp", ".bmp"
+    return None
+
+
+def sanitize_upload_filename(filename: Optional[str], ext: str) -> str:
+    raw = str(filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    raw = "".join(ch for ch in raw if ch.isprintable())
+    stem = raw.rsplit(".", 1)[0] if "." in raw else raw
+    stem = re.sub(r"[^\w \-().]+", "", stem, flags=re.UNICODE).strip(" .")[:64] or "photo"
+    return stem + ext
+
+
+def size_label(n: int) -> str:
+    if n >= 1024 * 1024:
+        return f"{n / (1024 * 1024):g} MB"
+    if n >= 1024:
+        return f"{n / 1024:g} KB"
+    return f"{n} bytes"
 
 
 def sanitize_display_name(name: Optional[str], max_len: int = 32) -> str:
@@ -233,6 +273,8 @@ class GuestAmbientService:
                     "filename": m.filename,
                     "width": m.width,
                     "height": m.height,
+                    "size": m.size,
+                    "source": m.source,
                     "url": f"/api/media/{session.id}/{m.id}",
                 }
                 for m in session.media
@@ -241,6 +283,62 @@ class GuestAmbientService:
             if session.status in (STATUS_AWAITING_PICKER, STATUS_WAITING_SELECTION)
             else None,
         }
+
+    # -- direct phone uploads (no Google account) --------------------------
+    def upload_media(
+        self, session: GuestSession, filename: Optional[str], content: bytes, now: Optional[float] = None
+    ) -> GuestSession:
+        """Store one photo's bytes in RAM and publish it to TVs immediately."""
+        if not self.settings.upload_enabled:
+            raise UploadError("Direct photo uploads are disabled.", 403)
+        fresh = self.store.get(session.id)
+        if fresh is None:
+            raise UploadError("This session has ended. Scan the QR code again.", 404)
+        if not content:
+            raise UploadError("That file was empty.", 400)
+        if len(content) > self.settings.upload_max_file_bytes:
+            raise UploadError(
+                f"Photo is too large (max {size_label(self.settings.upload_max_file_bytes)}).", 413
+            )
+        detected = detect_image_type(content)
+        if detected is None:
+            raise UploadError("Only JPEG, PNG, WebP, GIF or BMP photos are supported.", 415)
+        mime, ext = detected
+        if len(fresh.media) + 1 > self.settings.upload_max_items:
+            raise UploadError(
+                f"You can share up to {self.settings.upload_max_items} photos at a time.", 413
+            )
+        used = sum(len(m.data) for m in fresh.media if m.data is not None)
+        if used + len(content) > self.settings.upload_max_guest_bytes:
+            raise UploadError(
+                "You've reached this session's "
+                f"{size_label(self.settings.upload_max_guest_bytes)} photo limit.",
+                413,
+            )
+        existing = {m.id for m in fresh.media}
+        item_id = "up-" + secrets.token_hex(5)
+        while item_id in existing:
+            item_id = "up-" + secrets.token_hex(5)
+        stamp = self._clock() if now is None else now
+        item = MediaItem(
+            id=item_id,
+            base_url="",
+            filename=sanitize_upload_filename(filename, ext),
+            mime_type=mime,
+            width=0,
+            height=0,
+            create_time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)),
+            base_url_fetched_at=0.0,
+            size=len(content),
+            data=content,
+            source="upload",
+        )
+        updated = self.store.append_media(fresh.id, [item], STATUS_SHARING, now=stamp)
+        if updated is None:
+            raise UploadError("This session has ended. Scan the QR code again.", 404)
+        self.store.touch(fresh.id)
+        self._publish_snapshot()
+        return updated
 
     def set_display_name(self, session: GuestSession, name: str) -> GuestSession:
         clean = sanitize_display_name(name, self.settings.max_display_name_length)

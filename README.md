@@ -1,9 +1,9 @@
 # Guest Ambient Mode
 
 Self-hosted, privacy-first "guest ambient mode": when friends join your Wi-Fi
-they scan a QR code on the living-room TV, pick a few photos in Google's native
-Photos Picker UI, and those photos slide across the TV screensaver while they
-hang out. The moment a guest leaves the network (or taps **Stop sharing**),
+they scan a QR code on the living-room TV, pick a few photos (straight from
+their phone's photo picker, or in Google's native Photos Picker UI), and those
+photos slide across the TV screensaver while they hang out. The moment a guest leaves the network (or taps **Stop sharing**),
 their session, tokens, photo links and cached bytes vanish from memory and the
 TV drops their slides.
 
@@ -12,9 +12,15 @@ Google TV**, with no heavy headless browser and no permanent storage of guest
 photos.
 
 - **Guest landing page** (`/`) — mobile-first, local, no CDN dependencies
-- **Google Photos Picker API** — OAuth scope
+- **Phone photo picker upload** — guests can pick photos from their own camera
+  roll with no Google sign-in at all (`<input type="file" multiple>` → raw
+  upload to `/api/session/upload`); uploads stay in RAM only and are wiped on
+  leave/disconnect just like Picker photos. Google Photos stays available as a
+  secondary option; the portal works even without Google OAuth configured
+- **Google Photos Picker API (optional)** — OAuth scope
   `https://www.googleapis.com/auth/photospicker.mediaitems.readonly` (never the
-  deprecated `photoslibrary.readonly`)
+  deprecated `photoslibrary.readonly`); only needed when guests choose Google
+  Photos instead of uploading from their phone
 - **LAN presence daemon** — `ip neigh` + ping sweeps, 30 s interval,
   3-minute grace period for phone Wi-Fi sleep
 - **TV ambient player** (`/tv`) — full-screen slideshow with crossfades, Ken
@@ -26,7 +32,7 @@ photos.
   screensaver WebView if you want the `/tv` player as the native Daydream
 - **Zero persistence** — sessions live in a thread-safe in-memory store; images
   stream Google → RAM (bounded LRU/TTL cache) → TV; nothing touches disk
-- **92 automated tests** — unit, HTTP integration, and Gherkin BDD scenarios
+- **100 automated tests** — unit, HTTP integration, and Gherkin BDD scenarios
 
 ---
 
@@ -43,12 +49,13 @@ photos.
    │   ├─ /                 guest landing + onboarding (cookie token)   │
    │   ├─ /auth/google → /auth/callback                                 │
    │   │       └─ OAuth 2.0 + Photos Picker API (sessions / mediaItems) │
+   │   ├─ /api/session/upload  phone photo picker → RAM (no disk)      │
    │   ├─ /api/session, /api/session/leave, /api/session/picker         │
    │   ├─ /api/events       SSE snapshots + guest_removed to TV         │
-   │   ├─ /api/media/…      RAM image proxy + baseUrl/token refresh     │
+   │   ├─ /api/media/…      RAM image proxy / direct RAM bytes          │
    │   ├─ /tv               kiosk slideshow player                      │
    │   ├─ /webdav/…         virtual read-only WebDAV (PROPFIND/GET)     │
-   │   ├─ /qr              SVG/PNG QR of PUBLIC_BASE_URL               │
+   │   ├─ /qr              SVG/PNG QR of GUEST_PORTAL_URL               │
    │   └─ PresenceMonitor   ip neigh + ping every 30 s, 180 s grace     │
    │                                                                    │
    │  in-memory: GuestStore (tokens, baseUrls, media) + ByteCache (≤24MB)│
@@ -65,7 +72,10 @@ photos.
   `baseUrl`s exist only as Python objects in RAM.
 - Photo bytes go Google → Python `bytes` → bounded `ByteCache`
   (`MEDIA_CACHE_MAX_BYTES`, default 24 MB; `MEDIA_CACHE_TTL_SECONDS`, default
-  300 s) → TV. There is no disk cache, no `tempfile`, no SQLite file.
+  300 s) → TV. Direct phone uploads sit once in `MediaItem.data` (bounded per
+  guest by `UPLOAD_MAX_GUEST_BYTES`, default 40 MB, and `UPLOAD_MAX_ITEMS`) and
+  stream straight to the TV/WebDAV. There is no disk cache, no `tempfile`, no
+  SQLite file.
 - Google Picker `baseUrl`s expire after about 60 minutes. The server re-lists
   media items before that (`BASEURL_REFRESH_SECONDS=3000`, i.e. 50 min) and also
   reactively on upstream `403/404/410`; an upstream `401` triggers a refresh
@@ -303,14 +313,20 @@ Requires `python3-venv`, `iproute2`, `iputils-ping`, `rsync`.
 1. TV is idle → shows the QR card (corner over fallback slides, or centre hero).
 2. Guest scans with the phone camera → opens `GUEST_PORTAL_URL` (the LAN
    landing page; defaults to `PUBLIC_BASE_URL`).
-3. Optional name ("Your name on screen") → **Choose photos from Google Photos**
-   → Google sign-in/consent (Photos Picker scope only) → returned to the portal,
-   which offers **Open Google Photos picker** (opens Google's picker in a new
-   tab) → pick photos → **Done** → return to the portal tab, which picks up the
-   selection automatically.
-4. The portal polls the server; the server polls the Picker session, fetches
-   the selected `mediaItems` into RAM, and pushes an SSE `snapshot` to the TV.
-   Photos start playing with "Shared by Alex" attribution.
+3. Optional name ("Your name on screen") → choose how to share:
+   - **Choose photos from this phone** (default, no sign-in) — opens the
+     phone's native photo picker; selected photos upload straight to the Pi
+     and are served from RAM. JPEG, PNG, WebP, GIF and BMP are accepted; the
+     server sniffs magic bytes and enforces the per-file / per-guest limits.
+     iPhone HEIC is usually converted to JPEG by Safari's picker; if an upload
+     is rejected, pick "Most Compatible" or a JPEG/PNG.
+   - **Use Google Photos instead** — Google sign-in/consent (Photos Picker
+     scope only) → returned to the portal, which offers **Open Google Photos
+     picker** (opens Google's picker in a new tab) → pick photos → **Done** →
+     return to the portal tab, which picks up the selection automatically.
+4. The server adds the photos to the guest session in RAM and pushes an SSE
+   `snapshot` to the TV; photos start playing with "Shared by Alex"
+   attribution. Guests can add more from either source at any time.
 5. Guest taps **Stop sharing and leave now**, or simply leaves the Wi-Fi:
    - manual stop = immediate wipe;
    - Wi-Fi departure = after `DISCONNECT_GRACE_SECONDS` (default 180 s) of
@@ -493,7 +509,7 @@ portal token and learned IP/MAC, not by a fixed MAC.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GOOGLE_CLIENT_ID` | — | OAuth Web client id (required for sharing) |
+| `GOOGLE_CLIENT_ID` | — | OAuth Web client id (only needed for the Google Photos option; direct phone uploads work without it) |
 | `GOOGLE_CLIENT_SECRET` | — | OAuth Web client secret |
 | `PUBLIC_BASE_URL` | `http://localhost:8000` | OAuth origin (HTTPS required by Google); redirect URI is `${PUBLIC_BASE_URL}/auth/callback` |
 | `GUEST_PORTAL_URL` | `PUBLIC_BASE_URL` | URL guests' phones open (LAN portal); encoded in `/qr`. Set to the Pi's LAN URL when using a tunnel for OAuth — the tunnel host then serves only `/auth/callback` + `/healthz` |
@@ -505,6 +521,10 @@ portal token and learned IP/MAC, not by a fixed MAC.
 | `MEDIA_CACHE_TTL_SECONDS` | `300` | RAM cache entry lifetime |
 | `MEDIA_CACHE_MAX_BYTES` | `25165824` (24 MB) | Hard RAM cache cap; LRU eviction |
 | `MAX_IMAGE_BYTES` | `8388608` (8 MB) | Reject larger upstream images |
+| `UPLOAD_ENABLED` | `1` | Allow direct phone photo uploads (no Google account) |
+| `UPLOAD_MAX_FILE_BYTES` | `8388608` (8 MB) | Max size of one uploaded photo |
+| `UPLOAD_MAX_GUEST_BYTES` | `41943040` (40 MB) | Max total uploaded bytes in RAM per guest |
+| `UPLOAD_MAX_ITEMS` | `60` | Max photos (Picker + uploads) per guest session |
 | `PICKER_POLL_INTERVAL` | `3` | Min seconds between Picker session polls per guest |
 | `ACCESS_TOKEN_REFRESH_MARGIN_SECONDS` | `120` | Refresh access token this early |
 | `SLIDE_SECONDS` | `12` | Slide duration in the TV player |
@@ -528,7 +548,8 @@ portal token and learned IP/MAC, not by a fixed MAC.
 | `GET /api/session` | Current guest state (`pending` → `awaiting_picker` / `waiting_selection` → `sharing` / `empty`), polling Picker when ready |
 | `PATCH /api/session` | Update `display_name` (sanitised, max 32 chars) |
 | `POST /api/session/picker` | Create a fresh Picker session (re-open / change photos); returns `auth_url` if re-auth needed |
-| `POST /api/session/leave` | Stop sharing now: immediate wipe + TV notification + remote Picker delete |
+| `POST /api/session/upload?filename=photo.jpg` | Raw image body (one photo per request; JPEG/PNG/WebP/GIF/BMP by magic bytes). Kept in RAM, appended to the session, TV notified. Limits: `UPLOAD_MAX_FILE_BYTES` (413), `UPLOAD_MAX_GUEST_BYTES` (413), `UPLOAD_MAX_ITEMS` (413), unsupported type (415), no session (404) |
+| `POST /api/session/leave` | Stop sharing now: immediate wipe + TV notification + remote Picker delete (if any) |
 | `GET /auth/google` | Redirect to Google OAuth (Picker scope, offline access, state = guest token) |
 | `GET /auth/callback` | Code exchange, create Picker session, redirect to `${GUEST_PORTAL_URL}/auth/return?code=…` |
 | `GET /auth/return` | Redeem the single-use return code, set the portal cookie, redirect to `/` |
@@ -546,17 +567,20 @@ scripted clients); TV, media and WebDAV endpoints are open on the LAN by design
 
 ## Privacy & security model
 
-- **Google Photos Picker only.** The app requests only
+- **Two opt-in sources, minimal access.** Guests can upload individual photos
+  straight from their phone's photo picker (no Google account involved), or
+  use Google Photos Picker, which requests only
   `photospicker.mediaitems.readonly`; guests choose individual photos in
-  Google's own UI. The server never receives library access.
+  Google's own UI and the server never receives library access.
 - **In-memory only.** No database, no SQLite file, no downloaded guest photos,
   no thumbnail files. Sessions are `GuestSession` dataclasses in a dict; images
   are a capped LRU with TTL. `/tmp` is unused (PrivateTmp in systemd; RAM cache
   in Docker).
 - **Guaranteed wipe path.** Removing a guest deletes it from id/token/IP
-  indexes, wipes tokens/picker ids/baseUrls/media, clears all `ByteCache` keys
-  prefixed with that guest id, clears presence timers, emits SSE removal, and
-  only then best-effort deletes the remote Picker session.
+  indexes, wipes tokens/picker ids/baseUrls/media (including uploaded `bytes`
+  references and their metadata), clears all `ByteCache` keys prefixed with
+  that guest id, clears presence timers, emits SSE removal, and only then
+  best-effort deletes the remote Picker session.
 - **Minimal secrets at rest.** OAuth tokens are never logged, never sent to TVs
   (`public_dict` strips tokens, baseUrls, and Google URLs), and the Google
   client secret stays in `.env` (mode 600 in systemd install).
@@ -586,7 +610,9 @@ scripted clients); TV, media and WebDAV endpoints are open on the LAN by design
 
 - Single uvicorn worker (no gunicorn prefork), pure-Python HTTP/1.1, no headless
   browser, no Pillow/ImageMagick. Guest images are resized by Google via the
-  `=w1920` suffix — the Pi only copies bytes.
+  `=w1920` suffix — the Pi only copies bytes. Direct uploads are stored as-is
+  in RAM within the per-guest budget (default 40 MB) and served without
+  re-encoding.
 - Measured during development (x86_64 host, idle + one session + background
   loops): **~63 MB RSS** running directly, **~39 MiB** in the Docker container.
   On a Pi 3B expect roughly 60–95 MB, leaving plenty of headroom under 1 GB;
@@ -607,7 +633,7 @@ scripted clients); TV, media and WebDAV endpoints are open on the LAN by design
 ```bash
 cd backend
 python3 -m venv ../.venv && ../.venv/bin/pip install -r requirements-dev.txt
-../.venv/bin/python -m pytest          # 92 tests, all offline
+../.venv/bin/python -m pytest          # 100 tests, all offline
 ```
 
 - **Unit:** store wipe guarantees, sanitisation, RAM cache TTL/LRU/clear,
@@ -624,7 +650,10 @@ python3 -m venv ../.venv && ../.venv/bin/pip install -r requirements-dev.txt
   cache bytes, scrub and remote Picker DELETE), guest returning within grace,
   fallback media serving, WebDAV PROPFIND/GET/HEAD/DEPTH/405/purge/encoding,
   split-origin tunnel handoff (callback → one-time code → LAN cookie, public
-  host 404s, LAN portal/QR stay local).
+  host 404s, LAN portal/QR stay local), direct phone uploads (RAM-only media,
+  WebDAV listing/GET, type/size/item/byte validation, no-Google-OAuth mode,
+  uploads surviving a Google baseUrl refresh, manual-leave and presence-grace
+  wipes).
 - **BDD (Gherkin, `pytest-bdd`):** `tests/features/*.feature` —
   `picker_baseurl_refresh.feature`, `presence_purge.feature`,
   `webdav_aerial_views.feature`.
